@@ -1,0 +1,20 @@
+{
+    "extends":  "../../tsconfig.base.json",
+    "compilerOptions":  {
+                            "rootDir":  "./src",
+                            "outDir":  "./dist",
+                            "types":  [
+                                          "node"
+                                      ],
+                            "declaration":  true
+                        },
+    "include":  [
+                    "src/**/*.ts"
+                ],
+    "exclude":  [
+                    "src/**/*.test.ts",
+                    "src/**/*.spec.ts",
+                    "dist",
+                    "node_modules"
+                ]
+}
