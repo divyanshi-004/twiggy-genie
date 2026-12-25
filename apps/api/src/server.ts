@@ -11,6 +11,7 @@ import authRoutes from "./routes/auth.js";
 import commerceRoutes from "./routes/commerce.js";
 import orderRoutes from "./routes/orders.js";
 import agentRoutes from "./routes/agent.js";
+import recommendationRoutes from "./routes/recommendations.js";
 import { startOrderSimulator } from "./services/orderSimulator.js";
 
 const envCandidates = [
@@ -74,6 +75,7 @@ app.use("/api", authRoutes);
 app.use("/api", commerceRoutes);
 app.use("/api", orderRoutes);
 app.use("/api", agentRoutes);
+app.use("/api", recommendationRoutes);
 
 async function startServer(): Promise<void> {
   await connectDatabase();
