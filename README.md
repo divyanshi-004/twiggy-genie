@@ -175,7 +175,72 @@ Checkout confirmation, order placement and cancellation are not exposed as direc
 
 The frontend and backend enforce the approval and authorization boundaries.
 
-## 9. Order Lifecycle
+## 9. Weather-Aware Recommendations
+
+`GET /api/recommendations/context` provides authenticated, time-aware and weather-aware food suggestions. The city and all dietary restrictions come from the authenticated user's MongoDB profile; frontend query parameters cannot replace those values.
+
+The API uses `Asia/Kolkata` for the meal period:
+
+- `05:00–10:59`: breakfast
+- `11:00–15:59`: lunch
+- `16:00–18:59`: evening snacks
+- `19:00–04:59`: dinner
+
+Open-Meteo geocoding resolves the saved Indian city to WGS84 coordinates. The backend then requests temperature at 2 metres, apparent temperature, precipitation, rain, showers and WMO weather code through the Open-Meteo forecast API.
+
+Weather observations are classified as:
+
+- `rainy`: rain code, precipitation or rain/shower activity is present
+- `hot`: apparent temperature is at least 32°C; temperature is used when apparent temperature is missing
+- `cool`: apparent temperature is at most 18°C; temperature is used when apparent temperature is missing
+- `mild`: valid observations do not meet the hot or cool thresholds
+- `unknown`: observations are unavailable or invalid
+
+Weather relevance adds a controlled ranking bonus for dishes that match rainy, hot or cool categories. It does not replace meal-period relevance, remove an otherwise valid result, or bypass `isDishAllowed()`, allergen, city or open-restaurant restrictions.
+
+Server-side caches retain:
+
+- Geocoding results for 24 hours
+- Weather observations for 10 minutes
+
+Weather, geocoding and provider failures fall back to the existing time-based recommendations. The API returns a stable `weather` object with `status: "unavailable"`, an `unknown` condition and nullable measurements when weather cannot be obtained.
+
+Example response fields:
+
+```json
+{
+  "context": {
+    "city": "Bengaluru",
+    "timezone": "Asia/Kolkata",
+    "local_time": "08:30",
+    "daypart": "breakfast",
+    "label": "Breakfast"
+  },
+  "message": "Breakfast picks selected for your morning.",
+  "recommendations": [],
+  "weather": {
+    "status": "available",
+    "condition": "mild",
+    "temperature_c": 24,
+    "apparent_temperature_c": 25,
+    "precipitation_mm": 0,
+    "rain_mm": 0,
+    "showers_mm": 0,
+    "weather_code": 1,
+    "description": "Mild conditions",
+    "source": "Open-Meteo",
+    "attribution_url": "https://open-meteo.com/"
+  }
+}
+```
+
+Weather data is provided by [Open-Meteo](https://open-meteo.com/) under its CC BY 4.0 licensing terms. Attribution is returned in the API and should be displayed by a future frontend integration. The Open-Meteo free API is for non-commercial use; commercial deployment requires an appropriate commercial API plan or licence.
+
+The authenticated React dashboard displays this feature in a **Smart Picks** panel below the hero. It shows the current IST meal period, saved city, available weather or the time-only fallback, and up to six database-backed recommendations. Each card uses the existing `openMenu` flow to browse the restaurant menu. The panel refreshes from the authenticated `/api/recommendations/context` endpoint and never adds dishes to the cart automatically.
+
+The authenticated React dashboard displays this feature in the **Smart Picks** panel directly below the main hero. It loads the recommendation endpoint once per authenticated session, provides refresh and retry actions, preserves weather-unavailable fallback recommendations, and opens an existing restaurant menu without changing the cart.
+
+## 10. Order Lifecycle
 
 The demonstration supports the following order progression:
 
@@ -205,7 +270,7 @@ The development order simulator advances eligible orders automatically. Its inte
 
 This is simulated order progression, not a connection to real restaurant operations, courier services or delivery dispatch systems.
 
-## 10. Requirements
+## 11. Requirements
 
 Install the following before running the project:
 
@@ -214,7 +279,7 @@ Install the following before running the project:
 - MongoDB instance.
 - Optional OpenAI API key for Genie AI responses.
 
-## 11. Installation
+## 12. Installation
 
 Run the following commands from the project root:
 
@@ -227,7 +292,7 @@ Configure the root `.env` file with your local settings.
 
 Do not commit `.env` or share secret values.
 
-## 12. Environment Configuration
+## 13. Environment Configuration
 
 The root `.env` provides configuration for the API and related services.
 
@@ -253,7 +318,7 @@ For deployment:
 - Use HTTPS for deployed API and MCP endpoints.
 - Never expose private environment variables in frontend code.
 
-## 13. Database Setup
+## 14. Database Setup
 
 Start MongoDB and configure `MONGODB_URI` in `.env`.
 
@@ -273,7 +338,7 @@ The bundled dataset contains 120 restaurants and 3,000 dishes.
 
 The seed script resets restaurant and dish collections. It does not reset existing user accounts, carts or orders.
 
-## 14. Local Development
+## 15. Local Development
 
 Run each service in a separate terminal from the project root.
 
@@ -305,7 +370,7 @@ npm run dev:web
 
 The Vite development server proxies `/api` to the commerce API and `/mcp` to the MCP server.
 
-## 15. Production Builds
+## 16. Production Builds
 
 ### API
 
@@ -330,7 +395,7 @@ npm run preview --workspace=@twiggy/web
 
 The API and MCP start commands require their respective built `dist` output and the correct environment configuration.
 
-## 16. Automated Testing
+## 17. Automated Testing
 
 Twiggy Genie uses Vitest and Supertest for business-logic and HTTP integration testing.
 
@@ -340,7 +405,7 @@ Run the complete API test suite:
 npm run test --workspace=@twiggy/api
 ```
 
-The latest reported verified suite contains **76 passing tests across four test files**.
+The latest verified suite contains **122 passing tests across seven test files**.
 
 | Test file | Test count |
 |---|---:|
@@ -348,7 +413,10 @@ The latest reported verified suite contains **76 passing tests across four test 
 | `auth.test.ts` | 13 |
 | `commerce.test.ts` | 8 |
 | `orders.test.ts` | 30 |
-| **Total** | **76** |
+| `recommendationService.test.ts` | 23 |
+| `recommendations.test.ts` | 8 |
+| `weatherService.test.ts` | 15 |
+| **Total** | **122** |
 
 The tests cover:
 - Dietary and allergen rules.
@@ -366,7 +434,7 @@ Test routes use isolated mocks. Automated test success does not replace live dat
 
 Vitest runs source tests from `src`, and test files are excluded from the API production TypeScript output.
 
-## 17. Known Limitations
+## 18. Known Limitations
 
 Twiggy Genie is currently a local/demo application.
 
@@ -384,7 +452,7 @@ Browser-based automated end-to-end testing was not included in the reported test
 
 Production deployment also requires infrastructure-specific configuration, including TLS, deployment secrets, monitoring, process management and appropriate rate limiting.
 
-## 18. Future Improvements
+## 19. Future Improvements
 
 Possible future improvements include:
 

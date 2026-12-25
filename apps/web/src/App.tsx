@@ -94,6 +94,52 @@ type PlacedOrder = {
   estimated_delivery_minutes?: number
 }
 
+type SmartRecommendationContext = {
+  city: string
+  timezone: 'Asia/Kolkata'
+  local_time: string
+  daypart: 'breakfast' | 'lunch' | 'evening_snacks' | 'dinner'
+  label: 'Breakfast' | 'Lunch' | 'Evening Snacks' | 'Dinner'
+}
+
+type SmartRecommendation = {
+  dish: {
+    id: string
+    name: string
+    price: number
+    rating: number
+    veg_type: 'veg' | 'egg' | 'nonveg'
+  }
+  restaurant: {
+    id: string
+    name: string
+    cuisine: string
+    rating: number
+  }
+  reason: string
+}
+
+type SmartWeather = {
+  status: 'available' | 'unavailable'
+  condition: 'rainy' | 'hot' | 'cool' | 'mild' | 'unknown'
+  temperature_c: number | null
+  apparent_temperature_c: number | null
+  precipitation_mm: number | null
+  rain_mm: number | null
+  showers_mm: number | null
+  weather_code: number | null
+  description: string
+  source: 'Open-Meteo'
+  attribution_url: string
+}
+
+type SmartPicksResponse = {
+  context: SmartRecommendationContext
+  message: string
+  recommendations: SmartRecommendation[]
+  weather: SmartWeather
+}
+
 type ChatMessage = {
   id: string
   role: 'assistant' | 'user'
@@ -288,6 +334,8 @@ function cuisineGlyph(cuisine?: string) {
 function App() {
   const clientRef = useRef<Client | null>(null)
   const messageEndRef = useRef<HTMLDivElement | null>(null)
+  const smartRequestRef = useRef(0)
+  const smartInFlightRef = useRef(false)
 
   const [authBooting, setAuthBooting] = useState(true)
   const [authMode, setAuthMode] = useState<AuthMode>('login')
@@ -330,6 +378,9 @@ function App() {
   const [restaurantLoading, setRestaurantLoading] = useState(false)
   const [menuLoading, setMenuLoading] = useState(false)
   const [activeNav, setActiveNav] = useState('home')
+  const [smartPicks, setSmartPicks] = useState<SmartPicksResponse | null>(null)
+  const [smartLoading, setSmartLoading] = useState(false)
+  const [smartError, setSmartError] = useState('')
 
   // Maintains the backend agent's conversation across chat turns.
   const [conversationId, setConversationId] = useState<string | null>(null)
@@ -472,6 +523,26 @@ function App() {
 
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [user?.id, mcpReady])
+
+  useEffect(() => {
+    if (!token || !user) {
+      smartRequestRef.current += 1
+      smartInFlightRef.current = false
+      setSmartPicks(null)
+      setSmartLoading(false)
+      setSmartError('')
+      return
+    }
+
+    void refreshSmartPicks()
+
+    return () => {
+      smartRequestRef.current += 1
+      smartInFlightRef.current = false
+    }
+    // Fetch once per authenticated user or token session.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [token, user?.id])
 
   useEffect(() => {
     messageEndRef.current?.scrollIntoView({
@@ -692,6 +763,44 @@ function App() {
       setPageError(
         error instanceof Error ? error.message : 'Could not load your cart.',
       )
+    }
+  }
+
+  async function refreshSmartPicks() {
+    if (!token || !user || smartInFlightRef.current) return
+
+    smartInFlightRef.current = true
+    const requestId = ++smartRequestRef.current
+    setSmartLoading(true)
+    setSmartError('')
+
+    try {
+      const response = await apiRequest<SmartPicksResponse>(
+        '/recommendations/context',
+        token,
+      )
+
+      if (requestId !== smartRequestRef.current) return
+
+      setSmartPicks(response)
+    } catch (error) {
+      if (requestId !== smartRequestRef.current) return
+
+      const message = error instanceof Error
+        ? error.message
+        : 'Could not load Smart Picks.'
+
+      if (/authentication|required|expired|unavailable/i.test(message)) {
+        setSmartError('Your session needs to be refreshed. Please sign in again.')
+        void logout()
+      } else {
+        setSmartError('Could not load Smart Picks right now.')
+      }
+    } finally {
+      if (requestId === smartRequestRef.current) {
+        setSmartLoading(false)
+        smartInFlightRef.current = false
+      }
     }
   }
 
@@ -1665,6 +1774,145 @@ function App() {
                 </button>
               </div>
             </div>
+          </section>
+
+          <section className="surface smart-picks" aria-labelledby="smart-picks-heading">
+            <div className="smart-picks-heading">
+              <div>
+                <span className="eyebrow">PERSONALIZED FOR THIS MOMENT</span>
+                <h2 id="smart-picks-heading">Smart Picks</h2>
+                {smartPicks ? (
+                  <p>
+                    {smartPicks.message} · {smartPicks.context.city}
+                  </p>
+                ) : (
+                  <p>Finding suitable picks for {user.city}.</p>
+                )}
+              </div>
+
+              <button
+                type="button"
+                className="secondary-button small-button smart-refresh"
+                onClick={() => void refreshSmartPicks()}
+                disabled={smartLoading}
+                aria-label="Refresh Smart Picks"
+              >
+                {smartLoading ? 'Refreshing…' : 'Refresh'}
+              </button>
+            </div>
+
+            {smartLoading && !smartPicks && (
+              <div className="smart-picks-grid smart-picks-loading" aria-live="polite">
+                {[0, 1, 2].map((item) => (
+                  <div className="smart-skeleton" key={item} aria-hidden="true">
+                    <span />
+                    <span />
+                    <span />
+                  </div>
+                ))}
+              </div>
+            )}
+
+            {smartError && (
+              <div className="smart-picks-error" role="alert">
+                <div>
+                  <strong>Smart Picks unavailable</strong>
+                  <p>{smartError}</p>
+                </div>
+                <button
+                  type="button"
+                  className="secondary-button small-button"
+                  onClick={() => void refreshSmartPicks()}
+                  disabled={smartLoading}
+                >
+                  Retry
+                </button>
+              </div>
+            )}
+
+            {smartPicks && (
+              <>
+                <div className="smart-context">
+                  <span className="smart-meal">{smartPicks.context.label}</span>
+                  <span>{smartPicks.context.local_time} IST</span>
+                  <span>{smartPicks.context.city}</span>
+                  {smartPicks.weather.status === 'available' ? (
+                    <span className={`smart-weather ${smartPicks.weather.condition}`}>
+                      {smartPicks.weather.description}
+                      {smartPicks.weather.temperature_c !== null &&
+                        ` · ${Math.round(smartPicks.weather.temperature_c)}°C`}
+                      {smartPicks.weather.apparent_temperature_c !== null &&
+                        ` (feels ${Math.round(smartPicks.weather.apparent_temperature_c)}°C)`}
+                    </span>
+                  ) : (
+                    <span className="smart-weather unavailable">
+                      Weather unavailable · time-based picks
+                    </span>
+                  )}
+                </div>
+
+                {smartPicks.recommendations.length === 0 ? (
+                  <div className="smart-empty">
+                    <strong>No matching picks right now</strong>
+                    <p>Try refreshing or browse the restaurant menu for more options.</p>
+                  </div>
+                ) : (
+                  <div className="smart-picks-grid">
+                    {smartPicks.recommendations.map((recommendation) => (
+                      <article className="smart-card" key={`${recommendation.dish.id}-${recommendation.restaurant.id}`}>
+                        <div className="smart-card-top">
+                          <span className={`diet-mark ${recommendation.dish.veg_type}`}>
+                            {recommendation.dish.veg_type === 'veg'
+                              ? 'Veg'
+                              : recommendation.dish.veg_type === 'egg'
+                                ? 'Egg'
+                                : 'Non-veg'}
+                          </span>
+                          <strong>{money(recommendation.dish.price)}</strong>
+                        </div>
+                        <h3>{recommendation.dish.name}</h3>
+                        <p className="smart-restaurant">
+                          {recommendation.restaurant.name}
+                          {recommendation.restaurant.cuisine
+                            ? ` · ${recommendation.restaurant.cuisine}`
+                            : ''}
+                        </p>
+                        <div className="smart-card-meta">
+                          <span>★ {recommendation.dish.rating.toFixed(1)}</span>
+                          <span>Restaurant {recommendation.restaurant.rating.toFixed(1)}</span>
+                        </div>
+                        <p className="smart-reason">{recommendation.reason}</p>
+                        <button
+                          type="button"
+                          className="text-button smart-menu-button"
+                          onClick={() => void openMenu({
+                            id: recommendation.restaurant.id,
+                            name: recommendation.restaurant.name,
+                            city: smartPicks.context.city,
+                            cuisine: recommendation.restaurant.cuisine,
+                            rating: recommendation.restaurant.rating,
+                            is_open: true,
+                          })}
+                        >
+                          View Menu
+                        </button>
+                      </article>
+                    ))}
+                  </div>
+                )}
+
+                {smartPicks.weather.attribution_url && (
+                  <a
+                    className="weather-attribution"
+                    href={smartPicks.weather.attribution_url}
+                    target="_blank"
+                    rel="noreferrer"
+                  >
+                    Weather data: {smartPicks.weather.source}
+                  </a>
+                )}
+              </>
+            )}
           </section>
 
           {!mcpReady && (
