@@ -1,6 +1,6 @@
 import express from "express";
 import request from "supertest";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
   userFindById: vi.fn(),
@@ -88,6 +88,15 @@ beforeEach(() => {
   });
 });
 
+afterEach(() => {
+  vi.useRealTimers();
+});
+
+function freezeMealPeriodAtLunch() {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  vi.setSystemTime(new Date("2026-12-26T06:30:00.000Z"));
+}
+
 describe("Recommendation HTTP integration", () => {
   it("rejects unauthenticated requests", async () => {
     const response = await request(app)
@@ -96,6 +105,7 @@ describe("Recommendation HTTP integration", () => {
   });
 
   it("returns authenticated, profile-safe recommendations", async () => {
+    freezeMealPeriodAtLunch();
     const token = authenticateAs();
     mocks.restaurantFind.mockImplementation(() => query([{
       id: "R001",
@@ -242,6 +252,7 @@ describe("Recommendation HTTP integration", () => {
   });
 
   it("returns available weather and falls back safely on weather failure", async () => {
+    freezeMealPeriodAtLunch();
     const token = authenticateAs();
     mocks.restaurantFind.mockImplementation(() => query([{
       id: "R001",

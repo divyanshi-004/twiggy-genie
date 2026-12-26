@@ -16,13 +16,11 @@ const envCandidates = [
 
 const envPath = envCandidates.find(existsSync);
 
-if (!envPath) {
-  throw new Error("Root .env file not found.");
+if (envPath) {
+  loadEnv({ path: envPath });
 }
 
-loadEnv({ path: envPath });
-
-const PORT = Number(process.env.MCP_PORT ?? 4001);
+const PORT = Number(process.env.PORT ?? process.env.MCP_PORT ?? 4001);
 const API_URL = (
   process.env.COMMERCE_API_URL ?? "http://localhost:4000"
 ).replace(/\/+$/, "");
@@ -385,7 +383,7 @@ app.all("/mcp", async (req, res) => {
   }
 });
 
-app.listen(PORT, () => {
+app.listen(PORT, "0.0.0.0", () => {
   console.log(`Twiggy MCP server listening on port ${PORT}`);
   console.log(`Streamable HTTP endpoint: http://localhost:${PORT}/mcp`);
 });
