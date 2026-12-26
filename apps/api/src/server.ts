@@ -22,11 +22,9 @@ const envCandidates = [
 
 const envPath = envCandidates.find(existsSync);
 
-if (!envPath) {
-  throw new Error("Root .env file not found.");
+if (envPath) {
+  loadEnv({ path: envPath });
 }
-
-loadEnv({ path: envPath });
 
 if (!process.env.MONGODB_URI || !process.env.JWT_SECRET) {
   throw new Error("MONGODB_URI or JWT_SECRET is missing.");
@@ -37,7 +35,7 @@ if (process.env.JWT_SECRET.length < 32) {
 }
 
 const app = express();
-const PORT = Number(process.env.API_PORT ?? 4000);
+const PORT = Number(process.env.PORT ?? process.env.API_PORT ?? 4000);
 
 app.use(helmet());
 
@@ -80,7 +78,7 @@ app.use("/api", recommendationRoutes);
 async function startServer(): Promise<void> {
   await connectDatabase();
 
-  const server = app.listen(PORT, () => {
+  const server = app.listen(PORT, "0.0.0.0", () => {
     console.log(`Twiggy Commerce API running on port ${PORT}`);
     console.log("Database connection verified.");
     startOrderSimulator();
