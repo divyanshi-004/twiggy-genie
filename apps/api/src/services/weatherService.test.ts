@@ -115,6 +115,37 @@ describe("Open-Meteo geocoding", () => {
       .resolves.toEqual({ latitude: 12.9716, longitude: 77.5946 });
   });
 
+  it("allows geocoding requests 10 seconds before timing out", async () => {
+    vi.useFakeTimers();
+
+    try {
+      let signal: AbortSignal | undefined;
+      const fetchImpl = vi.fn((_url: URL, options?: RequestInit) =>
+        new Promise<Response>((_resolve, reject) => {
+          signal = options?.signal ?? undefined;
+          signal?.addEventListener(
+            "abort",
+            () => reject(new Error("Request aborted.")),
+            { once: true }
+          );
+        })
+      ) as unknown as typeof fetch;
+
+      const request = resolveCityCoordinates("Bengaluru", fetchImpl);
+      const rejection = expect(request)
+        .rejects.toThrow("Weather provider request failed.");
+
+      await vi.advanceTimersByTimeAsync(9999);
+      expect(signal?.aborted).toBe(false);
+
+      await vi.advanceTimersByTimeAsync(1);
+      await rejection;
+      expect(signal?.aborted).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("rejects missing city, empty, ambiguous and malformed results", async () => {
     await expect(resolveCityCoordinates(" ", vi.fn() as unknown as typeof fetch))
       .rejects.toThrow();

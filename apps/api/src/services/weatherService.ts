@@ -122,7 +122,7 @@ export class WeatherProviderError extends Error {
 
 const GEOCODE_TTL_MS = 24 * 60 * 60 * 1000;
 const WEATHER_TTL_MS = 10 * 60 * 1000;
-const REQUEST_TIMEOUT_MS = 2500;
+const REQUEST_TIMEOUT_MS = 10000;
 const geocodeCache = new TtlCache<Coordinates>(GEOCODE_TTL_MS, 100);
 const weatherCache = new TtlCache<WeatherObservation>(WEATHER_TTL_MS, 100);
 
