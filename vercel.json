@@ -1,0 +1,17 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "rewrites": [
+    {
+      "source": "/api/:path*",
+      "destination": "https://twiggy-genie-k4vj.onrender.com/api/:path*"
+    },
+    {
+      "source": "/mcp",
+      "destination": "https://twiggy-genie-mcp-3nn7.onrender.com/mcp"
+    },
+    {
+      "source": "/(.*)",
+      "destination": "/index.html"
+    }
+  ]
+}
