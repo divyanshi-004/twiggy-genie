@@ -3,6 +3,7 @@ import {
   TtlCache,
   classifyWeather,
   fetchWeather,
+  getWeatherForCity,
   resolveCityCoordinates,
   resetWeatherCaches
 } from "./weatherService.js";
@@ -102,12 +103,45 @@ describe("Weather classification", () => {
 
 describe("Open-Meteo geocoding", () => {
   it("resolves a city to valid coordinates", async () => {
+    let requestedUrl: URL | undefined;
+    const fetchImpl = vi.fn((url: URL) => {
+      requestedUrl = url;
+      return Promise.resolve(jsonResponse({
+        results: [{
+          name: "Bengaluru",
+          latitude: 12.9716,
+          longitude: 77.5946,
+          country_code: "IN"
+        }]
+      }));
+    }) as unknown as typeof fetch;
+
+    await expect(resolveCityCoordinates("Bengaluru", fetchImpl))
+      .resolves.toEqual({ latitude: 12.9716, longitude: 77.5946 });
+    expect(requestedUrl?.searchParams.get("countryCode")).toBe("IN");
+    expect(requestedUrl?.searchParams.has("country_codes")).toBe(false);
+  });
+
+  it("chooses the uniquely most-populated exact city match in India", async () => {
     const fetchImpl = vi.fn().mockResolvedValue(jsonResponse({
       results: [{
         name: "Bengaluru",
+        latitude: 13.1,
+        longitude: 77.7,
+        population: 1000000,
+        country_code: "IN"
+      }, {
+        name: "Bengaluru",
         latitude: 12.9716,
         longitude: 77.5946,
+        population: 8495492,
         country_code: "IN"
+      }, {
+        name: "Bengaluru",
+        latitude: 40.7,
+        longitude: -74,
+        population: 8000000,
+        country_code: "US"
       }]
     })) as unknown as typeof fetch;
 
@@ -133,7 +167,7 @@ describe("Open-Meteo geocoding", () => {
 
       const request = resolveCityCoordinates("Bengaluru", fetchImpl);
       const rejection = expect(request)
-        .rejects.toThrow("Weather provider request failed.");
+        .rejects.toThrow("Weather provider request failed (Error).");
 
       await vi.advanceTimersByTimeAsync(9999);
       expect(signal?.aborted).toBe(false);
@@ -218,6 +252,49 @@ describe("Open-Meteo geocoding", () => {
     await resolveCityCoordinates("Bengaluru", fetchImpl);
     await resolveCityCoordinates("Mumbai", fetchImpl);
     expect(fetchImpl).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe("Open-Meteo diagnostics", () => {
+  it("logs geocoding HTTP status without exposing it in the response", async () => {
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    const fetchImpl = vi.fn().mockResolvedValue(
+      jsonResponse({}, 503)
+    ) as unknown as typeof fetch;
+
+    const response = await getWeatherForCity("Bengaluru", fetchImpl);
+
+    expect(response.status).toBe("unavailable");
+    expect(JSON.stringify(response)).not.toContain("503");
+    expect(log).toHaveBeenCalledWith(
+      "Open-Meteo geocoding failed:",
+      "Weather provider returned HTTP 503."
+    );
+  });
+
+  it("logs forecast error type without exposing provider error details", async () => {
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    const fetchImpl = vi.fn()
+      .mockResolvedValueOnce(jsonResponse({
+        results: [{
+          name: "Bengaluru",
+          latitude: 12.9716,
+          longitude: 77.5946,
+          country_code: "IN"
+        }]
+      }))
+      .mockRejectedValueOnce(
+        new TypeError("private provider detail")
+      ) as unknown as typeof fetch;
+
+    const response = await getWeatherForCity("Bengaluru", fetchImpl);
+
+    expect(response.status).toBe("unavailable");
+    expect(JSON.stringify(response)).not.toContain("private provider detail");
+    expect(log).toHaveBeenCalledWith(
+      "Open-Meteo forecast failed:",
+      "Weather provider request failed (TypeError)."
+    );
   });
 });
 

@@ -182,6 +182,15 @@ function normalizeCity(city: string): string {
     .replace(/\s+/g, " ");
 }
 
+function providerErrorType(error: unknown): string {
+  if (error instanceof TypeError) return "TypeError";
+  if (error instanceof SyntaxError) return "SyntaxError";
+  if (error instanceof Error && error.name === "AbortError") {
+    return "AbortError";
+  }
+  return error instanceof Error ? "Error" : typeof error;
+}
+
 async function fetchJson(
   url: URL,
   fetchImpl: typeof fetch
@@ -208,7 +217,7 @@ async function fetchJson(
   } catch (error) {
     if (error instanceof WeatherProviderError) throw error;
     throw new WeatherProviderError(
-      "Weather provider request failed."
+      `Weather provider request failed (${providerErrorType(error)}).`
     );
   } finally {
     clearTimeout(timeout);
@@ -232,7 +241,7 @@ export async function resolveCityCoordinates(
       name: city.trim(),
       count: "5",
       language: "en",
-      country_codes: "IN",
+      countryCode: "IN",
       format: "json"
     }).toString();
 
@@ -261,38 +270,88 @@ export async function resolveCityCoordinates(
       throw new WeatherProviderError("City was ambiguous or not found.");
     }
 
-    const coordinates = exact.map(result => ({
+    const candidateValues = exact.map(result => ({
       latitude: finiteNumber(result.latitude),
-      longitude: finiteNumber(result.longitude)
+      longitude: finiteNumber(result.longitude),
+      population: finiteNonNegativeNumber(result.population)
     }));
 
-    if (coordinates.some(
-      coordinate =>
-        coordinate.latitude === null ||
-        coordinate.longitude === null ||
-        coordinate.latitude < -90 ||
-        coordinate.latitude > 90 ||
-        coordinate.longitude < -180 ||
-        coordinate.longitude > 180
-    )) {
-      throw new WeatherProviderError("Invalid geocoding coordinates.");
-    }
-
-    const unique = new Map(
-      coordinates.map(coordinate =>
-        [`${coordinate.latitude},${coordinate.longitude}`, coordinate]
-      )
-    );
-
-    if (unique.size > 1) {
-      throw new WeatherProviderError("City geocoding was ambiguous.");
-    }
-
-    const coordinate = unique.values().next().value as {
+    const candidates: Array<{
       latitude: number;
       longitude: number;
-    };
-    return coordinate;
+      population: number | null;
+    }> = [];
+
+    for (const candidate of candidateValues) {
+      const { latitude, longitude, population } = candidate;
+
+      if (
+        latitude === null ||
+        longitude === null ||
+        latitude < -90 ||
+        latitude > 90 ||
+        longitude < -180 ||
+        longitude > 180
+      ) {
+        throw new WeatherProviderError("Invalid geocoding coordinates.");
+      }
+
+      candidates.push({ latitude, longitude, population });
+    }
+
+    const unique = new Map<string, {
+      latitude: number;
+      longitude: number;
+      population: number | null;
+    }>();
+
+    for (const candidate of candidates) {
+      const coordinate = {
+        latitude: candidate.latitude,
+        longitude: candidate.longitude,
+        population: candidate.population
+      };
+      const key = `${coordinate.latitude},${coordinate.longitude}`;
+      const existing = unique.get(key);
+
+      if (
+        !existing ||
+        (coordinate.population ?? -1) > (existing.population ?? -1)
+      ) {
+        unique.set(key, coordinate);
+      }
+    }
+
+    const distinctCoordinates = [...unique.values()];
+    if (distinctCoordinates.length === 1) {
+      const [{ latitude, longitude }] = distinctCoordinates;
+      return { latitude, longitude };
+    }
+
+    if (distinctCoordinates.every(
+      candidate => candidate.population !== null
+    )) {
+      const ranked = [...distinctCoordinates].sort(
+        (a, b) => (b.population ?? -1) - (a.population ?? -1)
+      );
+
+      const [mostPopulous, secondMostPopulous] = ranked;
+
+      if (
+        mostPopulous &&
+        secondMostPopulous &&
+        mostPopulous.population !== null &&
+        secondMostPopulous.population !== null &&
+        mostPopulous.population > secondMostPopulous.population
+      ) {
+        return {
+          latitude: mostPopulous.latitude,
+          longitude: mostPopulous.longitude
+        };
+      }
+    }
+
+    throw new WeatherProviderError("City geocoding was ambiguous.");
   });
 }
 
@@ -388,8 +447,11 @@ export async function getWeatherForCity(
   city: string,
   fetchImpl: typeof fetch = fetch
 ): Promise<WeatherResponse> {
+  let phase: "geocoding" | "forecast" = "geocoding";
+
   try {
     const coordinates = await resolveCityCoordinates(city, fetchImpl);
+    phase = "forecast";
     const observation = await fetchWeather(coordinates, fetchImpl);
     const condition = classifyWeather(observation);
 
@@ -417,7 +479,11 @@ export async function getWeatherForCity(
       source: "Open-Meteo",
       attribution_url: "https://open-meteo.com/"
     };
-  } catch {
+  } catch (error) {
+    const diagnostic = error instanceof WeatherProviderError
+      ? error.message
+      : providerErrorType(error);
+    console.error(`Open-Meteo ${phase} failed:`, diagnostic);
     return unavailableWeather();
   }
 }
