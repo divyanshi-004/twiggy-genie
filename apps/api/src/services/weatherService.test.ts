@@ -8,11 +8,42 @@ import {
   resetWeatherCaches
 } from "./weatherService.js";
 
-function jsonResponse(body: unknown, status = 200): Response {
+function jsonResponse(
+  body: unknown,
+  status = 200,
+  headers: Record<string, string> = {}
+): Response {
   return new Response(JSON.stringify(body), {
     status,
-    headers: { "Content-Type": "application/json" }
+    headers: {
+      "Content-Type": "application/json",
+      ...headers
+    }
   });
+}
+
+function geocodingPayload(city = "Bengaluru") {
+  return {
+    results: [{
+      name: city,
+      latitude: city === "Mumbai" ? 19.076 : 12.9716,
+      longitude: city === "Mumbai" ? 72.8777 : 77.5946,
+      country_code: "IN"
+    }]
+  };
+}
+
+function forecastPayload(temperature = 27) {
+  return {
+    current: {
+      temperature_2m: temperature,
+      apparent_temperature: temperature,
+      precipitation: 0,
+      rain: 0,
+      showers: 0,
+      weather_code: 1
+    }
+  };
 }
 
 afterEach(() => {
@@ -267,8 +298,12 @@ describe("Open-Meteo diagnostics", () => {
     expect(response.status).toBe("unavailable");
     expect(JSON.stringify(response)).not.toContain("503");
     expect(log).toHaveBeenCalledWith(
-      "Open-Meteo geocoding failed:",
-      "Weather provider returned HTTP 503."
+      "Open-Meteo provider request failed:",
+      expect.objectContaining({
+        phase: "geocoding",
+        category: "temporary_provider_error",
+        status: 503
+      })
     );
   });
 
@@ -292,9 +327,232 @@ describe("Open-Meteo diagnostics", () => {
     expect(response.status).toBe("unavailable");
     expect(JSON.stringify(response)).not.toContain("private provider detail");
     expect(log).toHaveBeenCalledWith(
-      "Open-Meteo forecast failed:",
-      "Weather provider request failed (TypeError)."
+      "Open-Meteo provider request failed:",
+      {
+        phase: "forecast",
+        category: "temporary_provider_error",
+        errorType: "TypeError"
+      }
     );
+  });
+});
+
+describe("Open-Meteo provider protection", () => {
+  it("captures quota diagnostics, honors Retry-After, blocks requests, and recovers", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+
+    try {
+      const errorLog = vi.spyOn(console, "error").mockImplementation(() => {});
+      vi.spyOn(console, "warn").mockImplementation(() => {});
+      const mockFetch = vi.fn()
+        .mockResolvedValueOnce(jsonResponse({
+          error: true,
+          reason: "Daily API request limit exceeded."
+        }, 429, {
+          "Retry-After": "2",
+          "X-RateLimit-Limit": "600",
+          "X-RateLimit-Remaining": "0",
+          "X-RateLimit-Window": "60",
+          "X-RateLimit-Reset": "1766770000",
+          "X-RateLimit-Cost": "1"
+        }))
+        .mockResolvedValueOnce(jsonResponse(geocodingPayload("Mumbai")))
+        .mockResolvedValueOnce(jsonResponse(forecastPayload(25)));
+      const fetchImpl = mockFetch as unknown as typeof fetch;
+
+      const unavailable = await getWeatherForCity("Bengaluru", fetchImpl);
+      expect(unavailable.status).toBe("unavailable");
+      expect(JSON.stringify(unavailable))
+        .not.toContain("Daily API request limit exceeded.");
+      expect(errorLog).toHaveBeenCalledWith(
+        "Open-Meteo provider request failed:",
+        {
+          phase: "geocoding",
+          category: "quota_exhausted",
+          status: 429,
+          reason: "Daily API request limit exceeded.",
+          retryAfter: "2",
+          rateLimitLimit: "600",
+          rateLimitRemaining: "0",
+          rateLimitWindow: "60",
+          rateLimitReset: "1766770000",
+          rateLimitCost: "1"
+        }
+      );
+
+      expect((await getWeatherForCity("Mumbai", fetchImpl)).status)
+        .toBe("unavailable");
+      expect(fetchImpl).toHaveBeenCalledTimes(1);
+
+      vi.setSystemTime(Date.now() + 1999);
+      expect((await getWeatherForCity("Mumbai", fetchImpl)).status)
+        .toBe("unavailable");
+      expect(fetchImpl).toHaveBeenCalledTimes(1);
+
+      vi.setSystemTime(Date.now() + 1);
+      expect((await getWeatherForCity("Mumbai", fetchImpl)).status)
+        .toBe("available");
+      expect(fetchImpl).toHaveBeenCalledTimes(3);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("backs off for 429 concurrency errors while quota remains, then recovers", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+
+    try {
+      vi.spyOn(Math, "random").mockReturnValue(0.5);
+      const errorLog = vi.spyOn(console, "error").mockImplementation(() => {});
+      vi.spyOn(console, "warn").mockImplementation(() => {});
+      const mockFetch = vi.fn()
+        .mockResolvedValueOnce(jsonResponse(geocodingPayload()))
+        .mockResolvedValueOnce(jsonResponse({
+          error: true,
+          reason: "Too many concurrent requests."
+        }, 429, {
+          "X-RateLimit-Remaining": "599"
+        }))
+        .mockResolvedValueOnce(jsonResponse({
+          error: true,
+          reason: "Too many concurrent requests."
+        }, 429, {
+          "X-RateLimit-Remaining": "599"
+        }))
+        .mockResolvedValueOnce(jsonResponse(forecastPayload()));
+      const fetchImpl = mockFetch as unknown as typeof fetch;
+
+      expect((await getWeatherForCity("Bengaluru", fetchImpl)).status)
+        .toBe("unavailable");
+      expect(errorLog).toHaveBeenCalledWith(
+        "Open-Meteo provider request failed:",
+        expect.objectContaining({
+          phase: "forecast",
+          category: "concurrency_limit",
+          status: 429,
+          rateLimitRemaining: "599"
+        })
+      );
+      expect(fetchImpl).toHaveBeenCalledTimes(2);
+
+      expect((await getWeatherForCity("Bengaluru", fetchImpl)).status)
+        .toBe("unavailable");
+      expect(fetchImpl).toHaveBeenCalledTimes(2);
+
+      vi.setSystemTime(Date.now() + 999);
+      expect((await getWeatherForCity("Bengaluru", fetchImpl)).status)
+        .toBe("unavailable");
+      expect(fetchImpl).toHaveBeenCalledTimes(2);
+
+      vi.setSystemTime(Date.now() + 1);
+      expect((await getWeatherForCity("Bengaluru", fetchImpl)).status)
+        .toBe("unavailable");
+      expect(fetchImpl).toHaveBeenCalledTimes(3);
+
+      expect((await getWeatherForCity("Bengaluru", fetchImpl)).status)
+        .toBe("unavailable");
+      expect(fetchImpl).toHaveBeenCalledTimes(3);
+
+      vi.setSystemTime(Date.now() + 1999);
+      expect((await getWeatherForCity("Bengaluru", fetchImpl)).status)
+        .toBe("unavailable");
+      expect(fetchImpl).toHaveBeenCalledTimes(3);
+
+      vi.setSystemTime(Date.now() + 1);
+      expect((await getWeatherForCity("Bengaluru", fetchImpl)).status)
+        .toBe("available");
+      expect(fetchImpl).toHaveBeenCalledTimes(4);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("identifies temporary provider errors separately", async () => {
+    const errorLog = vi.spyOn(console, "error").mockImplementation(() => {});
+    const fetchImpl = vi.fn()
+      .mockResolvedValueOnce(jsonResponse(geocodingPayload()))
+      .mockResolvedValueOnce(jsonResponse({
+        error: true,
+        reason: "Temporarily unavailable."
+      }, 503)) as unknown as typeof fetch;
+
+    expect((await getWeatherForCity("Bengaluru", fetchImpl)).status)
+      .toBe("unavailable");
+    expect(errorLog).toHaveBeenCalledWith(
+      "Open-Meteo provider request failed:",
+      expect.objectContaining({
+        phase: "forecast",
+        category: "temporary_provider_error",
+        status: 503,
+        reason: "Temporarily unavailable."
+      })
+    );
+  });
+
+  it("serializes concurrent provider requests", async () => {
+    let releaseFirst: (() => void) | undefined;
+    let signalFirstStarted: (() => void) | undefined;
+    const firstRequestGate = new Promise<void>(resolve => {
+      releaseFirst = resolve;
+    });
+    const firstRequestStarted = new Promise<void>(resolve => {
+      signalFirstStarted = resolve;
+    });
+    let activeRequests = 0;
+    let maxActiveRequests = 0;
+    let requestCount = 0;
+    const fetchImpl = vi.fn(async () => {
+      activeRequests += 1;
+      requestCount += 1;
+      maxActiveRequests = Math.max(maxActiveRequests, activeRequests);
+
+      if (requestCount === 1) {
+        signalFirstStarted?.();
+        await firstRequestGate;
+      }
+
+      activeRequests -= 1;
+      return jsonResponse(forecastPayload());
+    }) as unknown as typeof fetch;
+
+    const first = fetchWeather(
+      { latitude: 12.9716, longitude: 77.5946 },
+      fetchImpl
+    );
+    await firstRequestStarted;
+
+    const second = fetchWeather(
+      { latitude: 19.076, longitude: 72.8777 },
+      fetchImpl
+    );
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+
+    releaseFirst?.();
+    await Promise.all([first, second]);
+    expect(maxActiveRequests).toBe(1);
+    expect(fetchImpl).toHaveBeenCalledTimes(2);
+  });
+
+  it("caches successful weather responses for 30 minutes", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+
+    try {
+      const fetchImpl = vi.fn().mockImplementation(() =>
+        Promise.resolve(jsonResponse(forecastPayload()))
+      ) as unknown as typeof fetch;
+      const coordinates = { latitude: 12.9716, longitude: 77.5946 };
+
+      await fetchWeather(coordinates, fetchImpl);
+      vi.setSystemTime(Date.now() + 30 * 60 * 1000 - 1);
+      await fetchWeather(coordinates, fetchImpl);
+      expect(fetchImpl).toHaveBeenCalledTimes(1);
+
+      vi.setSystemTime(Date.now() + 1);
+      await fetchWeather(coordinates, fetchImpl);
+      expect(fetchImpl).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 
@@ -363,10 +621,12 @@ describe("Open-Meteo forecast", () => {
     ];
 
     for (const response of cases) {
+      resetWeatherCaches();
       const fetchImpl = vi.fn().mockResolvedValue(response) as unknown as typeof fetch;
       await expect(fetchWeather({ latitude: 1, longitude: 1 }, fetchImpl)).rejects.toThrow();
     }
 
+    resetWeatherCaches();
     const network = vi.fn().mockRejectedValue(
       new Error("network")
     ) as unknown as typeof fetch;
